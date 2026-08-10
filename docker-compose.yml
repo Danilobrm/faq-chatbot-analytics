@@ -4,16 +4,18 @@ services:
     container_name: faq_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: faq_db
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_DB: ${POSTGRES_DB:-faq_db}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgrespassword}
+      TZ: UTC
+      PGTZ: UTC
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./backend/db/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d faq_db"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-faq_db}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -26,6 +28,65 @@ services:
       - "11434:11434"
     volumes:
       - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: faq_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      TZ: UTC
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-faq_db}
+      PGUSER: ${POSTGRES_USER:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgrespassword}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgrespassword}@postgres:5432/${POSTGRES_DB:-faq_db}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
+      OLLAMA_TIMEOUT_MS: "300000"
+      OLLAMA_EMBED_TIMEOUT_MS: "15000"
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      # Sem default: `:?` faz o `docker compose up` abortar quando JWT_SECRET
+      # não está no ambiente. Um default versionado seria a chave de assinatura
+      # de produção publicada no repositório — `assertProductionSecrets()` só
+      # recusa o segredo de dev e comprimento < 32, então aceitaria qualquer
+      # string committada aqui e qualquer um poderia forjar token de qualquer
+      # tenant. Gere com: openssl rand -base64 48
+      JWT_SECRET: "${JWT_SECRET:?defina JWT_SECRET — gere com openssl rand -base64 48}"
+      JWT_EXPIRES_IN_SECONDS: "28800"
+    ports:
+      - "3000:3000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # O Vite embute a variável em BUILD time — passar por `environment`
+        # não teria efeito nenhum no bundle já gerado.
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:3000}
+    container_name: faq_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "5173:8080"
 
 volumes:
   postgres_data:
